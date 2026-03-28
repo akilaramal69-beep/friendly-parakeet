@@ -362,9 +362,27 @@ async def generate_srt_whisperx(audio_path: str, lang: str = "auto", model_size:
             compute_type = "int8"
             srt_path = audio_path.rsplit(".", 1)[0] + ".srt"
             
-            # 1. Load audio in-memory as requested: {'waveform': (channel, time) torch.Tensor, 'sample_rate': int}
+            # 1. Load audio in-memory as requested
             if progress_callback: asyncio.run_coroutine_threadsafe(progress_callback(5), loop)
-            waveform, sample_rate = torchaudio.load(audio_path)
+            
+            waveform = None
+            sample_rate = None
+            
+            try:
+                # Try TorchCodec first (most efficient, bypasses backend issues)
+                import torchcodec
+                from torchcodec.decoders import AudioDecoder
+                Config.LOGGER.info(f"Loading via TorchCodec: {audio_path}")
+                
+                # TorchCodec expects the file path
+                decoder = AudioDecoder(audio_path)
+                # get_all_frames returns a TensorDict or similar, .data gives the waveform tensor
+                waveform = decoder.get_all_frames().data
+                sample_rate = decoder.metadata.sample_rate
+            except Exception as tc_err:
+                Config.LOGGER.warning(f"TorchCodec loading failed: {tc_err}. Falling back to torchaudio.")
+                # Fallback to standard torchaudio
+                waveform, sample_rate = torchaudio.load(audio_path)
             
             # WhisperX expects 16kHz mono audio (numpy array)
             if sample_rate != 16000:
@@ -375,14 +393,7 @@ async def generate_srt_whisperx(audio_path: str, lang: str = "auto", model_size:
             if waveform.shape[0] > 1:
                 waveform = torch.mean(waveform, dim=0, keepdim=True)
             
-            audio_in_memory = {
-                'waveform': waveform,  # (channel, time)
-                'sample_rate': 16000
-            }
-            
-            # Prepare numpy array for whisperx
-            # whisperx expects a 1D float32 numpy array for transcription
-            audio_numpy = audio_in_memory['waveform'].squeeze().numpy()
+            audio_numpy = waveform.squeeze().numpy()
             
             # 2. Transcribe
             if progress_callback: asyncio.run_coroutine_threadsafe(progress_callback(20), loop)
